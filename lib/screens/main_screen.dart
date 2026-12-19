@@ -8,6 +8,7 @@ import 'package:scilense_ar_mobile/screens/people%20screens/people_screen.dart';
 import 'package:scilense_ar_mobile/services/auth_service.dart';
 import 'package:scilense_ar_mobile/services/student_notification_service.dart';
 import 'package:scilense_ar_mobile/services/supabase_service.dart';
+import 'package:scilense_ar_mobile/services/sync_service.dart';
 import 'package:scilense_ar_mobile/theme/app_theme.dart';
 
 class MainScreen extends StatefulWidget {
@@ -83,6 +84,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _rebuildScreens();
     _refreshUnread();
     _listenNotifications();
+    SyncService.flushPendingWrites();
   }
 
   @override
@@ -95,6 +97,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      SyncService.flushPendingWrites();
       _refreshUnread();
     }
   }

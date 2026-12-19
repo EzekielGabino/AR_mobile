@@ -11,6 +11,7 @@ import 'package:scilense_ar_mobile/screens/people%20screens/join_classroom_scree
 import 'package:scilense_ar_mobile/screens/people%20screens/pending_approval_screen.dart';
 import 'package:scilense_ar_mobile/services/auth_service.dart';
 import 'package:scilense_ar_mobile/services/classroom_service.dart';
+import 'package:scilense_ar_mobile/services/local_cache_store.dart';
 import 'package:scilense_ar_mobile/services/supabase_service.dart';
 import 'package:scilense_ar_mobile/theme/app_theme.dart';
 
@@ -573,23 +574,25 @@ class _JoinClassroomCardState extends State<_JoinClassroomCard> {
   Future<void> _refresh() async {
     try {
       final pending = await ClassroomService().fetchMyPendingMembership();
-      // Approved while sitting on profile (no classroom on profile yet)
       final user = AuthService().currentUser;
       if (user != null) {
-        final rows = await SupabaseService.client
-            .from('class_members')
-            .select('class_id, status')
-            .eq('user_id', user.id)
-            .eq('status', 'approved')
-            .limit(1);
-        final list = rows as List;
-        if (list.isNotEmpty) {
-          final classId = (list.first as Map)['class_id']?.toString();
-          if (classId != null && classId.isNotEmpty && mounted) {
-            await _activateAndGo(classId);
-            return;
+        try {
+          final rows = await SupabaseService.client
+              .from('class_members')
+              .select('class_id, status')
+              .eq('user_id', user.id)
+              .eq('status', 'approved')
+              .limit(1)
+              .timeout(LocalCacheStore.shortNetworkTimeout);
+          final list = rows as List;
+          if (list.isNotEmpty) {
+            final classId = (list.first as Map)['class_id']?.toString();
+            if (classId != null && classId.isNotEmpty && mounted) {
+              await _activateAndGo(classId);
+              return;
+            }
           }
-        }
+        } catch (_) {}
       }
       if (!mounted) return;
       setState(() {
@@ -740,7 +743,7 @@ class _JoinClassroomCardState extends State<_JoinClassroomCard> {
           SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
-              onPressed: _loading ? null : _openWaitingOrJoin,
+              onPressed: _openWaitingOrJoin,
               icon: Icon(hasPending ? Icons.hourglass_top : Icons.login),
               label: Text(
                 hasPending ? 'View waiting status' : 'Join with code or QR',

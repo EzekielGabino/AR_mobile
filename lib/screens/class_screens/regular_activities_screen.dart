@@ -156,7 +156,11 @@ class _RegularActivityScreenState extends State<RegularActivityScreen> {
       });
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Activity submitted successfully!')),
+        const SnackBar(
+          content: Text(
+            'Submitted. If you were offline, it will sync when you are back online.',
+          ),
+        ),
       );
 
       Navigator.of(context).pop();

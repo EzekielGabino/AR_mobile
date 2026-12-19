@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:scilense_ar_mobile/screens/class_screens/activities_screen.dart';
 import 'package:scilense_ar_mobile/screens/class_screens/announcement_screen.dart';
-import 'package:scilense_ar_mobile/theme/app_theme.dart';
+import 'package:scilense_ar_mobile/services/local_cache_store.dart';
 import 'package:scilense_ar_mobile/services/supabase_service.dart';
+import 'package:scilense_ar_mobile/theme/app_theme.dart';
 
 class HomeScreen extends StatefulWidget {
   final String classId;
@@ -30,21 +31,45 @@ class _HomeScreenState extends State<HomeScreen> {
     _getClassInfo();
   }
 
+  void _applyClassRow(Map<String, dynamic> row) {
+    subject = row['subject'] as String? ?? '';
+    section = row['section_name'] as String? ?? '';
+    level = row['grade_level'] as String? ?? '';
+    teachUid = row['teacher_id'] as String? ?? '';
+  }
+
   Future<void> _getClassInfo() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    final cacheKey = LocalCacheStore.classInfo(classID);
+    final cached = await LocalCacheStore.getMap(cacheKey);
+    if (cached != null && mounted) {
+      setState(() {
+        _applyClassRow(cached);
+        _loading = false;
+        _error = null;
+      });
+    } else if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
     try {
       final row = await SupabaseService.client
           .from('classes')
           .select('id, section_name, grade_level, subject, teacher_id')
           .eq('id', classID)
-          .maybeSingle();
+          .maybeSingle()
+          .timeout(
+            cached != null
+                ? LocalCacheStore.shortNetworkTimeout
+                : LocalCacheStore.networkTimeout,
+          );
 
       if (!mounted) return;
 
       if (row == null) {
+        if (cached != null) return;
         setState(() {
           _loading = false;
           _error = 'Class not found.';
@@ -52,15 +77,20 @@ class _HomeScreenState extends State<HomeScreen> {
         return;
       }
 
+      final map = Map<String, dynamic>.from(row);
+      await LocalCacheStore.putMap(cacheKey, map);
+
       setState(() {
-        subject = row['subject'] as String? ?? '';
-        section = row['section_name'] as String? ?? '';
-        level = row['grade_level'] as String? ?? '';
-        teachUid = row['teacher_id'] as String? ?? '';
+        _applyClassRow(map);
         _loading = false;
+        _error = null;
       });
     } catch (e) {
       if (!mounted) return;
+      if (cached != null) {
+        setState(() => _loading = false);
+        return;
+      }
       setState(() {
         _loading = false;
         _error = e.toString();
@@ -80,7 +110,17 @@ class _HomeScreenState extends State<HomeScreen> {
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text(_error!, textAlign: TextAlign.center),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(_error!, textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: _getClassInfo,
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
           ),
         ),
       );

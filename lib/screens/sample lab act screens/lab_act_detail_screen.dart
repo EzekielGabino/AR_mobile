@@ -102,7 +102,7 @@ class _LabActDetailScreenState extends State<LabActDetailScreen> {
     if (!mounted) return;
     final completed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => UnityLabScreen(activityJson: activity.toUnityJson()),
+        builder: (_) => UnityLabScreen(labActivityId: activity.loadKeyForUnity),
       ),
     );
 

@@ -179,7 +179,12 @@ class RemoteQuizQuestion {
 
 /// Full practice lab activity (Supabase [practice_lab_activities] or map).
 class LabActivityRemote {
+  /// Supabase row UUID (list/detail routing).
   final String id;
+
+  /// Matches Unity [LabActivitySO.id] — pass this to LoadLabActivity.
+  final String? unityId;
+
   final String title;
   final String labCategory;
   final String description;
@@ -191,6 +196,7 @@ class LabActivityRemote {
 
   const LabActivityRemote({
     required this.id,
+    this.unityId,
     required this.title,
     required this.labCategory,
     required this.description,
@@ -200,6 +206,16 @@ class LabActivityRemote {
     required this.steps,
     required this.quiz,
   });
+
+  /// Prefer [unityId] for Unity. Then [labCategory] (matches LabActivitySO.labCategory).
+  /// UUID [id] is last resort and usually will not match baked SOs.
+  String get loadKeyForUnity {
+    final u = unityId?.trim();
+    if (u != null && u.isNotEmpty) return u;
+    final cat = labCategory.trim();
+    if (cat.isNotEmpty) return cat;
+    return id;
+  }
 
   /// Row from Supabase `practice_lab_activities` (snake_case columns + JSONB).
   factory LabActivityRemote.fromSupabase(Map<String, dynamic> row) {
@@ -213,8 +229,12 @@ class LabActivityRemote {
     final quizRaw = _asList(map['quiz']);
 
     final idVal = map['id']?.toString();
+    final unityRaw = map['unityId'] ?? map['unity_id'];
+    final unityStr = unityRaw?.toString().trim();
+
     return LabActivityRemote(
       id: (idVal != null && idVal.isNotEmpty) ? idVal : (docId ?? ''),
+      unityId: (unityStr != null && unityStr.isNotEmpty) ? unityStr : null,
       title: map['title'] as String? ?? '',
       labCategory: map['labCategory'] as String? ??
           map['lab_category'] as String? ??
@@ -242,11 +262,10 @@ class LabActivityRemote {
     );
   }
 
-  /// Payload for Unity [FlutterLabBridge.SendLabActivityJson].
-  /// Omits quiz / safety / description (Flutter-only).
+  /// Legacy full JSON payload (optional). Prefer [loadKeyForUnity] + LoadLabActivity.
   Map<String, dynamic> toUnityJson() {
     return {
-      'id': id,
+      'id': loadKeyForUnity,
       'title': title,
       'labCategory': labCategory,
       'apparatus': apparatus.map((a) => a.toMap()).toList(),
@@ -257,6 +276,8 @@ class LabActivityRemote {
 
   Map<String, dynamic> toMap() => {
         'id': id,
+        'unityId': unityId,
+        'unity_id': unityId,
         'title': title,
         'labCategory': labCategory,
         'description': description,
@@ -286,5 +307,6 @@ Map<String, dynamic> _normalizeSupabaseRow(Map<String, dynamic> row) {
   final m = Map<String, dynamic>.from(row);
   m['labCategory'] = m['labCategory'] ?? m['lab_category'];
   m['safetyTips'] = m['safetyTips'] ?? m['safety_tips'];
+  m['unityId'] = m['unityId'] ?? m['unity_id'];
   return m;
 }

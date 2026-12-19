@@ -1,3 +1,5 @@
+import 'package:scilense_ar_mobile/services/local_cache_store.dart';
+import 'package:scilense_ar_mobile/services/offline_write_queue.dart';
 import 'package:scilense_ar_mobile/services/supabase_service.dart';
 
 class ActivitySubmissionService {
@@ -14,7 +16,7 @@ class ActivitySubmissionService {
     String? feedback,
   }) async {
     final now = DateTime.now().toUtc().toIso8601String();
-    final row = await _client.from('activity_submissions').upsert({
+    final payload = {
       'activity_id': activityId,
       'class_id': classId,
       'student_id': studentId,
@@ -26,43 +28,187 @@ class ActivitySubmissionService {
       'answers': answers,
       'score': score,
       'feedback': feedback,
-    }, onConflict: 'activity_id,student_id').select('id').maybeSingle();
+    };
 
-    return (row?['id'] as String?) ?? '';
+    try {
+      final row = await _client
+          .from('activity_submissions')
+          .upsert(payload, onConflict: 'activity_id,student_id')
+          .select('id')
+          .maybeSingle()
+          .timeout(const Duration(seconds: 10));
+
+      await _mergeLocalSubmission(
+        classId: classId,
+        studentId: studentId,
+        activityId: activityId,
+        row: {
+          ...payload,
+          if (row != null) 'id': row['id'],
+        },
+      );
+      return (row?['id'] as String?) ?? '';
+    } catch (_) {
+      await OfflineWriteQueue.enqueue({
+        'type': OfflineWriteQueue.typeSubmitActivity,
+        'activityId': activityId,
+        'classId': classId,
+        'studentId': studentId,
+        'activityType': activityType,
+        'simulationCompleted': simulationCompleted,
+        'answers': answers,
+        'score': score,
+        'feedback': feedback,
+        'submittedAt': now,
+      });
+      await _mergeLocalSubmission(
+        classId: classId,
+        studentId: studentId,
+        activityId: activityId,
+        row: {
+          ...payload,
+          'id': 'pending_$activityId',
+          'pending_sync': true,
+        },
+      );
+      return 'pending_$activityId';
+    }
+  }
+
+  /// Used by [SyncService] to push one queued submit. Throws on failure.
+  Future<void> pushQueuedSubmission(Map<String, dynamic> item) async {
+    final activityId = item['activityId']?.toString() ?? '';
+    final classId = item['classId']?.toString() ?? '';
+    final studentId = item['studentId']?.toString() ?? '';
+    if (activityId.isEmpty || classId.isEmpty || studentId.isEmpty) {
+      return;
+    }
+
+    final answersRaw = item['answers'];
+    final answers = <Map<String, dynamic>>[];
+    if (answersRaw is List) {
+      for (final a in answersRaw) {
+        if (a is Map) answers.add(Map<String, dynamic>.from(a));
+      }
+    }
+
+    final submittedAt =
+        item['submittedAt']?.toString() ??
+        DateTime.now().toUtc().toIso8601String();
+    final payload = {
+      'activity_id': activityId,
+      'class_id': classId,
+      'student_id': studentId,
+      'activity_type': item['activityType']?.toString() ?? 'regular',
+      'status': 'submitted',
+      'started_at': submittedAt,
+      'submitted_at': submittedAt,
+      'simulation_completed': item['simulationCompleted'] == true,
+      'answers': answers,
+      'score': item['score'],
+      'feedback': item['feedback'],
+    };
+
+    final row = await _client
+        .from('activity_submissions')
+        .upsert(payload, onConflict: 'activity_id,student_id')
+        .select('id')
+        .maybeSingle()
+        .timeout(const Duration(seconds: 10));
+
+    await _mergeLocalSubmission(
+      classId: classId,
+      studentId: studentId,
+      activityId: activityId,
+      row: {
+        ...payload,
+        if (row != null) 'id': row['id'],
+        'pending_sync': false,
+      },
+    );
+  }
+
+  Future<void> _mergeLocalSubmission({
+    required String classId,
+    required String studentId,
+    required String activityId,
+    required Map<String, dynamic> row,
+  }) async {
+    final cacheKey = LocalCacheStore.mySubmissions(classId, studentId);
+    final existing = await LocalCacheStore.getMap(cacheKey) ?? {};
+    existing[activityId] = row;
+    await LocalCacheStore.putMap(cacheKey, existing);
   }
 
   Future<Map<String, dynamic>?> getStudentSubmission({
     required String activityId,
     required String studentId,
   }) async {
-    final row = await _client
-        .from('activity_submissions')
-        .select()
-        .eq('activity_id', activityId)
-        .eq('student_id', studentId)
-        .maybeSingle();
-    if (row == null) return null;
-    return Map<String, dynamic>.from(row as Map);
+    try {
+      final row = await _client
+          .from('activity_submissions')
+          .select()
+          .eq('activity_id', activityId)
+          .eq('student_id', studentId)
+          .maybeSingle()
+          .timeout(LocalCacheStore.shortNetworkTimeout);
+      if (row == null) return null;
+      return Map<String, dynamic>.from(row as Map);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// activityId → submission row (camel-ish map for UI)
   Future<Map<String, Map<String, dynamic>>> fetchMySubmissions({
     required String classId,
     required String studentId,
+    bool preferCache = false,
   }) async {
-    final rows = await _client
-        .from('activity_submissions')
-        .select()
-        .eq('class_id', classId)
-        .eq('student_id', studentId);
+    final cacheKey = LocalCacheStore.mySubmissions(classId, studentId);
 
-    final map = <String, Map<String, dynamic>>{};
-    for (final r in (rows as List)) {
-      final m = Map<String, dynamic>.from(r as Map);
-      final aid = m['activity_id'] as String?;
-      if (aid != null) map[aid] = m;
+    Map<String, Map<String, dynamic>> fromCache(Map<String, dynamic>? cached) {
+      final map = <String, Map<String, dynamic>>{};
+      if (cached == null) return map;
+      for (final e in cached.entries) {
+        final v = e.value;
+        if (v is Map) {
+          map[e.key] = Map<String, dynamic>.from(v);
+        }
+      }
+      return map;
     }
-    return map;
+
+    final cached = await LocalCacheStore.getMap(cacheKey);
+    if (preferCache && cached != null) {
+      return fromCache(cached);
+    }
+
+    try {
+      final rows = await _client
+          .from('activity_submissions')
+          .select()
+          .eq('class_id', classId)
+          .eq('student_id', studentId)
+          .timeout(
+            cached != null
+                ? LocalCacheStore.shortNetworkTimeout
+                : LocalCacheStore.networkTimeout,
+          );
+
+      final map = <String, Map<String, dynamic>>{};
+      for (final r in (rows as List)) {
+        final m = Map<String, dynamic>.from(r as Map);
+        final aid = m['activity_id'] as String?;
+        if (aid != null) map[aid] = m;
+      }
+      await LocalCacheStore.putMap(cacheKey, map);
+      return map;
+    } catch (_) {
+      final map = fromCache(cached ?? await LocalCacheStore.getMap(cacheKey));
+      if (map.isNotEmpty || cached != null) return map;
+      rethrow;
+    }
   }
 
   Future<String> markSubmitted({
@@ -158,8 +304,7 @@ class ActivitySubmissionService {
         if (sid == null || sid.isEmpty) continue;
         if (status == 'submitted' ||
             status == 'returned' ||
-            status == 'late' ||
-            status == 'completed') {
+            status == 'graded') {
           submitted.add(sid);
         }
       }
@@ -168,5 +313,4 @@ class ActivitySubmissionService {
       return false;
     }
   }
-
 }

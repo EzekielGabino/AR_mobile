@@ -1,14 +1,21 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_embed_unity/flutter_embed_unity.dart';
 import 'package:lottie/lottie.dart';
 import 'package:scilense_ar_mobile/screens/sample%20lab%20act%20screens/lab_onboarding_screen.dart';
+import 'package:scilense_ar_mobile/services/lab_instruction_tts.dart';
 
 class UnityLabScreen extends StatefulWidget {
+  /// Preferred: id or 0-based index matching LabActivitySO on Unity LabActManager.
+  final String? labActivityId;
+
+  /// Legacy: full JSON map. Only used to read `id` if [labActivityId] is null.
   final Map<String, dynamic>? activityJson;
 
-  const UnityLabScreen({super.key, this.activityJson});
+  const UnityLabScreen({
+    super.key,
+    this.labActivityId,
+    this.activityJson,
+  });
 
   @override
   State<UnityLabScreen> createState() => _UnityLabScreenState();
@@ -20,6 +27,20 @@ class _UnityLabScreenState extends State<UnityLabScreen> {
   bool _showDistanceGuide = false;
   bool _unityReady = false;
   bool _waitingCamera = false;
+  bool _ttsEnabled = true;
+
+  final LabInstructionTts _tts = LabInstructionTts();
+
+  /// Resolves id for Unity LoadLabActivity (id string or array index).
+  String? get _resolvedLabId {
+    final direct = widget.labActivityId?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+
+    final fromJson = widget.activityJson?['id']?.toString().trim();
+    if (fromJson != null && fromJson.isNotEmpty) return fromJson;
+
+    return null;
+  }
 
   void _markReady() {
     if (_unityReady || !mounted) return;
@@ -29,27 +50,24 @@ class _UnityLabScreenState extends State<UnityLabScreen> {
     });
   }
 
+  /// Tell Unity which baked lab to load. Call after scene_loaded (and optional early fallback).
   void _sendActivity({bool force = false}) {
     if (_sent && !force) return;
 
-    final data = widget.activityJson;
-    if (data == null) {
-      debugPrint('No lab activity provided to UnityLabScreen.');
+    final id = _resolvedLabId;
+    if (id == null) {
+      debugPrint(
+        'UnityLabScreen: no labActivityId (or activityJson.id) — Unity will not switch lab.',
+      );
       return;
     }
 
-    final json = jsonEncode(data);
-    sendToUnity('FlutterLabBridge', 'SendLabActivityJson', json);
+    sendToUnity('FlutterLabBridge', 'LoadLabActivity', id);
     _sent = true;
-
-    debugPrint(
-      'sendToUnity FlutterLabBridge.SendLabActivityJson '
-      '(${json.length} chars)',
-    );
+    debugPrint('sendToUnity FlutterLabBridge.LoadLabActivity("$id")');
   }
 
   void _resetLab() {
-    // Hide placement Lottie if reset mid-placement
     if (_showDistanceGuide) {
       setState(() => _showDistanceGuide = false);
     }
@@ -69,8 +87,7 @@ class _UnityLabScreenState extends State<UnityLabScreen> {
   Future<void> _leaveLab({bool completed = false}) async {
     if (_leaving) return;
     _leaving = true;
-    // Always drop the loaded activity so the next lab must re-send JSON
-    // (prevents practice lab A sticking when opening practice lab B).
+    await _tts.stop();
     try {
       sendToUnity('FlutterLabBridge', 'ClearLabActivity', '');
     } catch (_) {}
@@ -78,6 +95,16 @@ class _UnityLabScreenState extends State<UnityLabScreen> {
     if (!mounted) return;
     if (Navigator.of(context).canPop()) {
       Navigator.of(context).pop(completed);
+    }
+  }
+
+  void _toggleTts() {
+    setState(() {
+      _ttsEnabled = !_ttsEnabled;
+      _tts.enabled = _ttsEnabled;
+    });
+    if (!_ttsEnabled) {
+      _tts.stop();
     }
   }
 
@@ -159,6 +186,7 @@ class _UnityLabScreenState extends State<UnityLabScreen> {
   @override
   void initState() {
     super.initState();
+    _tts.init();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       Future.delayed(const Duration(milliseconds: 400), () {
@@ -172,6 +200,12 @@ class _UnityLabScreenState extends State<UnityLabScreen> {
         if (mounted && !_unityReady) _markReady();
       });
     });
+  }
+
+  @override
+  void dispose() {
+    _tts.dispose();
+    super.dispose();
   }
 
   @override
@@ -194,6 +228,15 @@ class _UnityLabScreenState extends State<UnityLabScreen> {
                 debugPrint('Unity → Flutter: $message');
                 final msg = message.trim();
                 final lower = msg.toLowerCase();
+
+                // Instruction TTS from Unity (InstructionSpeech.SpeakStatic)
+                if (msg == 'speak_stop' ||
+                    msg.startsWith('speak|') ||
+                    lower.startsWith('speak|')) {
+                  debugPrint('UnityLabScreen: TTS message → $msg');
+                  _tts.handleUnityMessage(msg);
+                  return;
+                }
 
                 if (msg == 'PlacementStarted') {
                   setState(() => _showDistanceGuide = true);
@@ -306,6 +349,22 @@ class _UnityLabScreenState extends State<UnityLabScreen> {
                   child: IconButton(
                     onPressed: _openInfo,
                     icon: const Icon(Icons.info, color: Colors.white),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: top + 8,
+                right: 112,
+                child: Material(
+                  color: Colors.black54,
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    tooltip: _ttsEnabled ? 'Mute instructions' : 'Unmute instructions',
+                    onPressed: _toggleTts,
+                    icon: Icon(
+                      _ttsEnabled ? Icons.volume_up : Icons.volume_off,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
               ),

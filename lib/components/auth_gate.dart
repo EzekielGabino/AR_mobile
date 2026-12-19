@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:scilense_ar_mobile/screens/main_screen.dart';
 import 'package:scilense_ar_mobile/screens/people%20screens/profile_screen.dart';
 import 'package:scilense_ar_mobile/services/classroom_service.dart';
+import 'package:scilense_ar_mobile/services/local_cache_store.dart';
 import 'package:scilense_ar_mobile/services/supabase_service.dart';
 
 /// Root navigator:
@@ -48,6 +49,7 @@ class _SignedInShellState extends State<_SignedInShell> {
   StreamSubscription? _membershipSub;
   Timer? _pollTimer;
   bool _activating = false;
+  bool _profileLoaded = false;
   Map<String, dynamic>? _profile;
 
   @override
@@ -71,7 +73,10 @@ class _SignedInShellState extends State<_SignedInShell> {
   Future<void> _loadProfile() async {
     final data = await ClassroomService().fetchMyProfile(widget.userId);
     if (!mounted) return;
-    setState(() => _profile = data);
+    setState(() {
+      _profile = data;
+      _profileLoaded = true;
+    });
   }
 
   void _listenMemberships() {
@@ -99,7 +104,8 @@ class _SignedInShellState extends State<_SignedInShell> {
           .select('class_id, status')
           .eq('user_id', widget.userId)
           .eq('status', 'approved')
-          .limit(1);
+          .limit(1)
+          .timeout(LocalCacheStore.shortNetworkTimeout);
       final list = rows as List;
       if (list.isNotEmpty) {
         final classId = (list.first as Map)['class_id']?.toString();
@@ -122,7 +128,8 @@ class _SignedInShellState extends State<_SignedInShell> {
             'id, section_name, grade_level, subject, access_code, teacher_id',
           )
           .eq('id', classId)
-          .limit(1);
+          .limit(1)
+          .timeout(LocalCacheStore.shortNetworkTimeout);
       final list = rows as List;
       if (list.isEmpty) return;
       final row = Map<String, dynamic>.from(list.first as Map);
@@ -145,16 +152,15 @@ class _SignedInShellState extends State<_SignedInShell> {
 
   @override
   Widget build(BuildContext context) {
-    final classroomId = _profile?['classroom_id'] as String?;
-    final hasClassroom = classroomId != null && classroomId.isNotEmpty;
-
-    if (_profile == null) {
+    if (!_profileLoaded) {
       return const Scaffold(
         body: Center(child: CircularProgressIndicator()),
       );
     }
 
-    // Signed in without classroom stays on Profile (join / waiting / open hub).
+    final classroomId = _profile?['classroom_id'] as String?;
+    final hasClassroom = classroomId != null && classroomId.isNotEmpty;
+
     return hasClassroom
         ? MainScreen(classId: classroomId)
         : const ProfileScreen();

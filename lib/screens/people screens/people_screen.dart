@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:scilense_ar_mobile/components/profile_app_bar_button.dart';
+import 'package:scilense_ar_mobile/services/local_cache_store.dart';
 import 'package:scilense_ar_mobile/services/supabase_service.dart';
 import 'package:scilense_ar_mobile/theme/app_theme.dart';
 
@@ -32,18 +33,25 @@ class _PeopleScreenState extends State<PeopleScreen> {
   }
 
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    final cacheKey = LocalCacheStore.classMembers(classID);
+    final hadCache = await _applyCache(cacheKey);
+    if (!hadCache && mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
     try {
       final classRow = await SupabaseService.client
           .from('classes')
           .select('id, teacher_id')
           .eq('id', classID)
-          .maybeSingle();
+          .maybeSingle()
+          .timeout(LocalCacheStore.shortNetworkTimeout);
 
       if (classRow == null) {
+        if (hadCache) return;
         if (!mounted) return;
         setState(() {
           _loading = false;
@@ -52,33 +60,47 @@ class _PeopleScreenState extends State<PeopleScreen> {
         return;
       }
 
+      var name = '';
+      var photo = '';
       final teacherId = classRow['teacher_id'] as String? ?? '';
       if (teacherId.isNotEmpty) {
-        final teacher = await SupabaseService.client
-            .from('profiles')
-            .select('display_name, photo_url')
-            .eq('id', teacherId)
-            .maybeSingle();
-        if (teacher != null) {
-          teachName = teacher['display_name'] as String? ?? '';
-          teachPhoto = teacher['photo_url'] as String? ?? '';
-        }
+        try {
+          final teacher = await SupabaseService.client
+              .from('profiles')
+              .select('display_name, photo_url')
+              .eq('id', teacherId)
+              .maybeSingle()
+              .timeout(LocalCacheStore.shortNetworkTimeout);
+          if (teacher != null) {
+            name = teacher['display_name'] as String? ?? '';
+            photo = teacher['photo_url'] as String? ?? '';
+          }
+        } catch (_) {}
       }
 
       final members = await SupabaseService.client
           .from('class_members')
-          .select('user_id, role, profiles(id, display_name, email, photo_url)')
-          .eq('class_id', classID);
+          .select(
+            'user_id, role, status, profiles(id, display_name, email, photo_url)',
+          )
+          .eq('class_id', classID)
+          .timeout(LocalCacheStore.shortNetworkTimeout);
 
       final list = <Map<String, dynamic>>[];
       for (final m in (members as List)) {
         final map = Map<String, dynamic>.from(m as Map);
-        if ((map['role'] as String?) == 'co_teacher') continue;
-        final p = map['profiles'];
-        if (p is Map) {
-          list.add(Map<String, dynamic>.from(p));
+        final role = (map['role'] as String?) ?? '';
+        if (role == 'co_teacher' || role == 'teacher') continue;
+        final status = (map['status'] as String?) ?? 'approved';
+        if (status != 'approved') continue;
+        final prof = map['profiles'];
+        if (prof is Map) {
+          list.add(Map<String, dynamic>.from(prof));
         } else {
-          list.add({'id': map['user_id'], 'display_name': 'Student'});
+          list.add({
+            'id': map['user_id'],
+            'display_name': 'Student',
+          });
         }
       }
       list.sort((a, b) {
@@ -87,18 +109,59 @@ class _PeopleScreenState extends State<PeopleScreen> {
         return na.compareTo(nb);
       });
 
+      await LocalCacheStore.putMap(cacheKey, {
+        'teacher': {
+          'display_name': name,
+          'photo_url': photo,
+        },
+        'students': list,
+      });
+
       if (!mounted) return;
       setState(() {
+        teachName = name;
+        teachPhoto = photo;
         students = list;
         _loading = false;
+        _error = null;
       });
     } catch (e) {
+      if (hadCache) return;
       if (!mounted) return;
       setState(() {
         _loading = false;
         _error = e.toString();
       });
     }
+  }
+
+  /// Returns true if cache was applied and UI updated.
+  Future<bool> _applyCache(String cacheKey) async {
+    final cached = await LocalCacheStore.getMap(cacheKey);
+    if (cached == null) return false;
+    final teacher = cached['teacher'];
+    final rawStudents = cached['students'];
+    final list = <Map<String, dynamic>>[];
+    if (rawStudents is List) {
+      for (final s in rawStudents) {
+        if (s is Map) list.add(Map<String, dynamic>.from(s));
+      }
+    }
+    var name = '';
+    var photo = '';
+    if (teacher is Map) {
+      name = teacher['display_name'] as String? ?? '';
+      photo = teacher['photo_url'] as String? ?? '';
+    }
+    if (!mounted) return true;
+    setState(() {
+      teachName = name;
+      teachPhoto = photo;
+      students = list;
+      _loading = false;
+      _error = null;
+    });
+    return true;
   }
 
   @override

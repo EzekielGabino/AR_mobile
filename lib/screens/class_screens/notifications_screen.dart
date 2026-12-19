@@ -94,7 +94,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final id = n['id'] as String?;
     if (id != null && n['read_at'] == null) {
       try {
-        await _service.markRead(id);
+        await _service.markRead(id, classId: widget.classId);
         n['read_at'] = DateTime.now().toUtc().toIso8601String();
         if (mounted) setState(() {});
       } catch (_) {}

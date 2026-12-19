@@ -7,6 +7,7 @@ import 'package:scilense_ar_mobile/screens/class_screens/class_lab_activity_scre
 import 'package:scilense_ar_mobile/screens/class_screens/regular_activities_screen.dart';
 import 'package:scilense_ar_mobile/services/activity_submission_service.dart';
 import 'package:scilense_ar_mobile/services/auth_service.dart';
+import 'package:scilense_ar_mobile/services/local_cache_store.dart';
 import 'package:scilense_ar_mobile/services/supabase_service.dart';
 import 'package:scilense_ar_mobile/theme/app_theme.dart';
 
@@ -46,10 +47,39 @@ class _ActivitiesSectionState extends State<ActivitiesSection>
     super.dispose();
   }
 
-  /// Map Postgres row → shape expected by open-activity screens.
+  /// Map Postgres row (or cached row) → shape expected by open-activity screens.
   Map<String, dynamic> _mapActivity(Map<String, dynamic> row) {
     final quiz = _decodeJsonValue(row['quiz']);
-    final labExp = _decodeJsonValue(row['lab_experiment']);
+    var labExp = _decodeJsonValue(row['lab_experiment'] ?? row['labExperiment']);
+    if (labExp is! Map) {
+      // Build a minimal experiment bag from top-level columns when needed.
+      final steps = _decodeJsonValue(row['steps']);
+      final apparatus = _decodeJsonValue(row['apparatus']);
+      final elements = _decodeJsonValue(row['elements']);
+      if (steps is List || apparatus is List || elements is List) {
+        labExp = {
+          'materials': [],
+          'safetyPrecautions': [],
+          'steps': steps is List ? steps : [],
+          'apparatus': apparatus is List ? apparatus : [],
+          'elements': elements is List ? elements : [],
+          'unityId': row['unity_id'] ?? row['unityId'],
+        };
+      }
+    }
+
+    Map<String, dynamic>? labMap;
+    if (labExp is Map) {
+      labMap = Map<String, dynamic>.from(labExp);
+      // Prefer top-level steps when experiment bag has none.
+      final topSteps = _decodeJsonValue(row['steps']);
+      if ((labMap['steps'] == null ||
+              (labMap['steps'] is List && (labMap['steps'] as List).isEmpty)) &&
+          topSteps is List &&
+          topSteps.isNotEmpty) {
+        labMap['steps'] = topSteps;
+      }
+    }
 
     return {
       'id': row['id'],
@@ -58,20 +88,21 @@ class _ActivitiesSectionState extends State<ActivitiesSection>
       'description': row['description'] ?? '',
       'published': row['published'] == true,
       'status': row['status'],
-      'dueDate': row['due_date'],
-      'dueTime': row['due_time'],
-      'published_at': row['published_at'],
-      'maxScore': row['max_score'] ?? 0,
-      'quiz': quiz,
-      'labCategory': row['lab_category'],
-      'safetyTips': row['safety_tips'],
+      'dueDate': row['due_date'] ?? row['dueDate'],
+      'dueTime': row['due_time'] ?? row['dueTime'],
+      'published_at': row['published_at'] ?? row['publishedAt'],
+      'maxScore': row['max_score'] ?? row['maxScore'] ?? 0,
+      'quiz': quiz is List ? quiz : (quiz ?? []),
+      'labCategory': row['lab_category'] ?? row['labCategory'],
+      'safetyTips': row['safety_tips'] ?? row['safetyTips'],
       'apparatus': _decodeJsonValue(row['apparatus']) ?? [],
       'elements': _decodeJsonValue(row['elements']) ?? [],
-      'steps': _decodeJsonValue(row['steps']) ?? [],
-      'labExperiment': labExp is Map
-          ? Map<String, dynamic>.from(labExp)
-          : labExp,
+      'steps': _decodeJsonValue(row['steps']) ??
+          (labMap != null ? labMap['steps'] : null) ??
+          [],
+      'labExperiment': labMap,
       'attachments': _decodeJsonValue(row['attachments']) ?? [],
+      'unityId': row['unity_id'] ?? row['unityId'] ?? labMap?['unityId'],
     };
   }
 
@@ -88,39 +119,85 @@ class _ActivitiesSectionState extends State<ActivitiesSection>
   }
 
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final uid = AuthService().uid;
-      if (uid == null) {
-        throw Exception('Not signed in.');
-      }
+    final uid = AuthService().uid;
+    if (uid == null) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Not signed in.';
+      });
+      return;
+    }
 
+    final activitiesKey = LocalCacheStore.classActivities(widget.classId);
+    final cachedActivities = await LocalCacheStore.getList(activitiesKey);
+    Map<String, Map<String, dynamic>> cachedSubs = {};
+    try {
+      cachedSubs = await ActivitySubmissionService().fetchMySubmissions(
+        classId: widget.classId,
+        studentId: uid,
+        preferCache: true,
+      );
+    } catch (_) {}
+
+    if (cachedActivities != null && mounted) {
+      setState(() {
+        _activities = cachedActivities.map(_mapActivity).toList();
+        _submitted = cachedSubs;
+        _loading = false;
+        _error = null;
+      });
+    } else if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
+    try {
       final rows = await SupabaseService.client
           .from('class_activities')
           .select()
           .eq('class_id', widget.classId)
           .eq('published', true)
-          .order('created_at', ascending: false);
-
-      final activities = (rows as List)
-          .map((e) => _mapActivity(Map<String, dynamic>.from(e as Map)))
+          .order('created_at', ascending: false)
+          .timeout(
+            cachedActivities != null
+                ? LocalCacheStore.shortNetworkTimeout
+                : LocalCacheStore.networkTimeout,
+          );
+      final rawRows = (rows as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
           .toList();
+      // Cache raw rows; always map for UI so labExperiment is present.
+      await LocalCacheStore.putList(activitiesKey, rawRows);
+      final activities = rawRows.map(_mapActivity).toList();
 
-      final subs = await ActivitySubmissionService().fetchMySubmissions(
-        classId: widget.classId,
-        studentId: uid,
-      );
+      Map<String, Map<String, dynamic>> subs = {};
+      try {
+        subs = await ActivitySubmissionService().fetchMySubmissions(
+          classId: widget.classId,
+          studentId: uid,
+        );
+      } catch (_) {
+        subs = cachedSubs;
+      }
 
       if (!mounted) return;
       setState(() {
         _activities = activities;
         _submitted = subs;
         _loading = false;
+        _error = null;
       });
     } catch (e) {
+      if (cachedActivities != null) {
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+        });
+        return;
+      }
       if (!mounted) return;
       setState(() {
         _loading = false;
@@ -129,12 +206,29 @@ class _ActivitiesSectionState extends State<ActivitiesSection>
     }
   }
 
+
   void _openActivity(BuildContext context, Map<String, dynamic> data) {
     final activityId = data['id'] as String? ?? '';
     final type = (data['type'] as String? ?? '').toLowerCase();
 
     if (type == 'lab') {
-      final rawLabExperiment = data['labExperiment'];
+      // Prefer mapped key; accept snake_case / JSON string from older cache.
+      dynamic rawLabExperiment = data['labExperiment'] ?? data['lab_experiment'];
+      if (rawLabExperiment is String) {
+        try {
+          rawLabExperiment = jsonDecode(rawLabExperiment);
+        } catch (_) {}
+      }
+      if (rawLabExperiment is! Map) {
+        final steps = data['steps'];
+        if (steps is List && steps.isNotEmpty) {
+          rawLabExperiment = {
+            'materials': [],
+            'safetyPrecautions': [],
+            'steps': steps,
+          };
+        }
+      }
 
       if (rawLabExperiment is! Map) {
         debugPrint(
@@ -202,6 +296,20 @@ class _ActivitiesSectionState extends State<ActivitiesSection>
                     : int.tryParse('${data['maxScore'] ?? ''}'),
                 labCategory: data['labCategory']?.toString(),
                 safetyTips: data['safetyTips']?.toString(),
+                unityId: () {
+                  final exp = data['labExperiment'];
+                  if (exp is Map) {
+                    final u = exp['unityId'] ?? exp['unity_id'];
+                    if (u != null && u.toString().trim().isNotEmpty) {
+                      return u.toString().trim();
+                    }
+                  }
+                  final top = data['unityId'] ?? data['unity_id'];
+                  if (top != null && top.toString().trim().isNotEmpty) {
+                    return top.toString().trim();
+                  }
+                  return null;
+                }(),
                 apparatus: data['apparatus'] is List
                     ? List<dynamic>.from(data['apparatus'] as List)
                     : const [],
@@ -210,6 +318,9 @@ class _ActivitiesSectionState extends State<ActivitiesSection>
                     : const [],
                 rawSteps: data['steps'] is List
                     ? List<dynamic>.from(data['steps'] as List)
+                    : const [],
+                attachments: data['attachments'] is List
+                    ? List<dynamic>.from(data['attachments'] as List)
                     : const [],
               ),
             ),

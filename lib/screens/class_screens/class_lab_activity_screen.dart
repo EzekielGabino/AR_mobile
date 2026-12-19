@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:scilense_ar_mobile/theme/app_theme.dart';
 import 'package:scilense_ar_mobile/models/experiment_models.dart';
 import 'package:scilense_ar_mobile/screens/class_screens/experiment_quiz_screen.dart';
@@ -31,9 +32,12 @@ class ClassLabActivityScreen extends StatefulWidget {
   final int? maxScore;
   final String? labCategory;
   final String? safetyTips;
+  /// Unity LabActivitySO.id (or index string). Prefer over [activityId] for LoadLabActivity.
+  final String? unityId;
   final List<dynamic> apparatus;
   final List<dynamic> elements;
   final List<dynamic> rawSteps;
+  final List<dynamic> attachments;
 
   const ClassLabActivityScreen({
     super.key,
@@ -45,9 +49,11 @@ class ClassLabActivityScreen extends StatefulWidget {
     this.maxScore,
     this.labCategory,
     this.safetyTips,
+    this.unityId,
     this.apparatus = const [],
     this.elements = const [],
     this.rawSteps = const [],
+    this.attachments = const [],
   });
 
   @override
@@ -314,8 +320,14 @@ class _ClassLabActivityScreenState extends State<ClassLabActivityScreen> {
           }).toList()
         : <Map<String, dynamic>>[];
 
+    final unityKey = (widget.unityId ?? '').trim();
+    final categoryKey = (widget.labCategory ?? '').trim();
+    final loadKey = unityKey.isNotEmpty
+        ? unityKey
+        : (categoryKey.isNotEmpty ? categoryKey : widget.activityId);
     return {
-      'id': widget.activityId,
+      'id': loadKey,
+      'unityId': unityKey.isNotEmpty ? unityKey : null,
       'title': experiment.title,
       'labCategory': widget.labCategory ?? '',
       'apparatus': apparatus,
@@ -326,10 +338,19 @@ class _ClassLabActivityScreenState extends State<ClassLabActivityScreen> {
 
   Future<void> _startLab() async {
     if (_hasSubmitted) return;
+    final unityKey = (widget.unityId ?? '').trim();
+    final categoryKey = (widget.labCategory ?? '').trim();
+    // Prefer explicit unityId, then category name (matches LabActManager by LabCategory), never bare UUID alone.
+    final loadKey = unityKey.isNotEmpty
+        ? unityKey
+        : (categoryKey.isNotEmpty ? categoryKey : null);
     final completed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => UnityLabScreen(activityJson: _toUnityJson()),
+        builder: (_) => UnityLabScreen(
+          labActivityId: loadKey,
+          activityJson: _toUnityJson(),
+        ),
       ),
     );
     if (!mounted) return;
@@ -436,7 +457,9 @@ class _ClassLabActivityScreenState extends State<ClassLabActivityScreen> {
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Submitted. Waiting for teacher to return grades.'),
+          content: Text(
+            'Submitted. If you were offline, it will sync when you are back online.',
+          ),
           backgroundColor: Colors.green,
         ),
       );
@@ -600,6 +623,100 @@ class _ClassLabActivityScreenState extends State<ClassLabActivityScreen> {
             style: Theme.of(context).textTheme.bodyLarge,
           ),
           const SizedBox(height: 24),
+
+          Builder(
+            builder: (context) {
+              final files = <Map<String, dynamic>>[];
+              for (final item in widget.attachments) {
+                if (item is Map) {
+                  files.add(Map<String, dynamic>.from(item));
+                }
+              }
+              if (files.isEmpty) {
+                return const SizedBox.shrink();
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Attachments',
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.textPrimary,
+                        ),
+                  ),
+                  const SizedBox(height: 8),
+                  ...files.map((f) {
+                    final name = f['name']?.toString() ??
+                        f['fileName']?.toString() ??
+                        'Attachment';
+                    final url = f['url']?.toString() ??
+                        f['downloadURL']?.toString() ??
+                        f['publicUrl']?.toString() ??
+                        '';
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Material(
+                        color: AppColors.cardBackground,
+                        elevation: 4,
+                        shadowColor: _periwinkle.withValues(alpha: 0.30),
+                        clipBehavior: Clip.antiAlias,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(
+                            color: _lightBlue.withValues(alpha: 0.7),
+                          ),
+                        ),
+                        child: ListTile(
+                          leading: const Icon(
+                            Icons.attach_file,
+                            color: _royalBlue,
+                          ),
+                          title: Text(
+                            name,
+                            style: TextStyle(
+                              color: url.isNotEmpty
+                                  ? _royalBlue
+                                  : AppColors.textPrimary,
+                              fontWeight: FontWeight.w600,
+                              decoration: url.isNotEmpty
+                                  ? TextDecoration.underline
+                                  : null,
+                            ),
+                          ),
+                          trailing: url.isNotEmpty
+                              ? const Icon(
+                                  Icons.open_in_new,
+                                  size: 18,
+                                  color: _periwinkle,
+                                )
+                              : null,
+                          onTap: url.isEmpty
+                              ? null
+                              : () async {
+                                  final uri = Uri.tryParse(url);
+                                  if (uri == null) return;
+                                  final ok = await launchUrl(
+                                    uri,
+                                    mode: LaunchMode.externalApplication,
+                                  );
+                                  if (!ok && context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Could not open file.'),
+                                      ),
+                                    );
+                                  }
+                                },
+                        ),
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 16),
+                ],
+              );
+            },
+          ),
 
           _SectionCard(
             icon: Icons.health_and_safety_outlined,

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:scilense_ar_mobile/services/auth_service.dart';
+import 'package:scilense_ar_mobile/services/local_cache_store.dart';
 import 'package:scilense_ar_mobile/services/supabase_service.dart';
 
 class ClassroomJoinException implements Exception {
@@ -18,6 +19,7 @@ class ClassroomInfo {
   final String subject;
   final String accessCode;
   final String teacherUid;
+
   /// pending | approved | rejected
   final String membershipStatus;
 
@@ -45,7 +47,7 @@ class ClassroomService {
 
   dynamic get _client => SupabaseService.client;
 
-  /// Accepts raw codes or QR payloads like https://host/join/ABC123.
+  /// Accepts raw codes or QR payloads like https://scilensear.onrender.com/join/[access_code].
   static String normalizeAccessCode(String raw) {
     var s = raw.trim();
     if (s.isEmpty) return '';
@@ -83,6 +85,8 @@ class ClassroomService {
   }
 
   Future<Map<String, dynamic>?> fetchMyProfile(String uid) async {
+    final cacheKey = LocalCacheStore.profile(uid);
+    final cached = await LocalCacheStore.getMap(cacheKey);
     try {
       final row = await _client
           .from('profiles')
@@ -90,12 +94,37 @@ class ClassroomService {
             'classroom_id, classroom_name, classroom_access_code, display_name, photo_url, email, role',
           )
           .eq('id', uid)
-          .maybeSingle();
-      if (row == null) return null;
-      return Map<String, dynamic>.from(row as Map);
+          .maybeSingle()
+          .timeout(
+            cached != null
+                ? LocalCacheStore.shortNetworkTimeout
+                : LocalCacheStore.networkTimeout,
+          );
+      if (row == null) {
+        return cached;
+      }
+      final map = Map<String, dynamic>.from(row);
+      await LocalCacheStore.putMap(cacheKey, map);
+      return map;
     } catch (_) {
-      return null;
+      return cached ?? await LocalCacheStore.getMap(cacheKey);
     }
+  }
+
+  Future<void> cacheProfile(String uid, Map<String, dynamic> map) async {
+    await LocalCacheStore.putMap(LocalCacheStore.profile(uid), map);
+  }
+
+  Future<void> clearProfileClassroomCache(String uid) async {
+    final cacheKey = LocalCacheStore.profile(uid);
+    final existing = await LocalCacheStore.getMap(cacheKey) ?? {};
+    await LocalCacheStore.putMap(cacheKey, {
+      ...existing,
+      'classroom_id': null,
+      'classroom_name': null,
+      'classroom_access_code': null,
+      'classroom_joined_at': null,
+    });
   }
 
   /// Initial fetch + refresh whenever [notifyProfileChanged] is called.
@@ -207,7 +236,8 @@ class ClassroomService {
           )
           .eq('user_id', user.id)
           .eq('status', 'pending')
-          .maybeSingle();
+          .maybeSingle()
+          .timeout(LocalCacheStore.shortNetworkTimeout);
       if (row == null) return null;
       return Map<String, dynamic>.from(row as Map);
     } catch (_) {
@@ -243,30 +273,36 @@ class ClassroomService {
         .stream(primaryKey: ['class_id', 'user_id'])
         .eq('user_id', user.id)
         .map((rows) {
-      if (rows is! List || rows.isEmpty) return null;
-      // Prefer approved, else pending, else first
-      final list = rows.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-      Map<String, dynamic>? approved;
-      Map<String, dynamic>? pending;
-      for (final m in list) {
-        final s = m['status'] as String? ?? '';
-        if (s == 'approved') approved = m;
-        if (s == 'pending') pending = m;
-      }
-      return approved ?? pending ?? list.first;
-    });
+          if (rows is! List || rows.isEmpty) return null;
+          // Prefer approved, else pending, else first
+          final list = rows
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
+          Map<String, dynamic>? approved;
+          Map<String, dynamic>? pending;
+          for (final m in list) {
+            final s = m['status'] as String? ?? '';
+            if (s == 'approved') approved = m;
+            if (s == 'pending') pending = m;
+          }
+          return approved ?? pending ?? list.first;
+        });
   }
 
   /// After teacher approves, attach class to profile so AuthGate opens MainScreen.
   Future<void> activateApprovedClassroom(ClassroomInfo info) async {
     final user = AuthService().currentUser;
     if (user == null) return;
-    await _client.from('profiles').update({
+    final payload = {
       'classroom_id': info.id,
       'classroom_name': info.sectionName,
       'classroom_access_code': info.accessCode,
       'classroom_joined_at': DateTime.now().toUtc().toIso8601String(),
-    }).eq('id', user.id);
+    };
+    await _client.from('profiles').update(payload).eq('id', user.id);
+    final existing = await LocalCacheStore.getMap(LocalCacheStore.profile(user.id)) ??
+        {};
+    await cacheProfile(user.id, {...existing, ...payload});
     notifyProfileChanged();
   }
 
@@ -298,13 +334,17 @@ class ClassroomService {
       } catch (_) {}
     }
 
-    await _client.from('profiles').update({
-      'classroom_id': null,
-      'classroom_name': null,
-      'classroom_access_code': null,
-      'classroom_joined_at': null,
-    }).eq('id', user.id);
+    await _client
+        .from('profiles')
+        .update({
+          'classroom_id': null,
+          'classroom_name': null,
+          'classroom_access_code': null,
+          'classroom_joined_at': null,
+        })
+        .eq('id', user.id);
 
+    await clearProfileClassroomCache(user.id);
     notifyProfileChanged();
   }
 
@@ -318,7 +358,9 @@ class ClassroomService {
     try {
       final rows = await _client
           .from('class_activities')
-          .select('id, title, description, due_date, due_time, type, content, published')
+          .select(
+            'id, title, description, due_date, due_time, type, content, published',
+          )
           .eq('class_id', classId)
           .eq('published', true)
           .order('published_at', ascending: false);
@@ -338,10 +380,11 @@ class ClassroomService {
         for (final e in elements) {
           if (e is! Map) continue;
           final em = Map<String, dynamic>.from(e);
-          final es = (em['symbol'] ?? em['formula'] ?? em['elementFormula'] ?? '')
-              .toString()
-              .trim()
-              .toLowerCase();
+          final es =
+              (em['symbol'] ?? em['formula'] ?? em['elementFormula'] ?? '')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
           final en = (em['name'] ?? em['substanceName'] ?? em['label'] ?? '')
               .toString()
               .trim()
@@ -358,5 +401,4 @@ class ClassroomService {
       return [];
     }
   }
-
 }

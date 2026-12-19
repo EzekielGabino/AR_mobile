@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:scilense_ar_mobile/components/lab_equipment_image.dart';
 import 'package:scilense_ar_mobile/theme/app_theme.dart';
+
 import '../../../models/lab_equipment.dart';
 
 // Design-system palette (file-private so it cannot clash with AppColors in app_theme.dart)
@@ -9,7 +10,9 @@ const Color _royalBlue = Color(0xFF1B2CC1);
 const Color _periwinkle = Color(0xFF7692FF);
 const Color _lightBlue = Color(0xFFABD2FA);
 const Color _amber = Color(0xFFF2A413);
-const Color _amberDark = Color(0xFF8A5A00); // readable amber text on light backgrounds
+const Color _amberDark = Color(
+  0xFF8A5A00,
+); // readable amber text on light backgrounds
 
 class EquipmentDetailScreen extends StatelessWidget {
   final LabEquipment equipment;
@@ -23,6 +26,13 @@ class EquipmentDetailScreen extends StatelessWidget {
       body: CustomScrollView(
         slivers: [
           SliverAppBar(
+            automaticallyImplyLeading: false,
+            leading: IconButton(
+              onPressed: () {
+                Navigator.pop(context);
+              },
+              icon: Icon(Icons.arrow_back, color: Colors.black),
+            ),
             expandedHeight: 280,
             pinned: true,
             backgroundColor: AppColors.primaryDark,
@@ -66,7 +76,9 @@ class EquipmentDetailScreen extends StatelessWidget {
                         colors: [
                           Colors.transparent,
                           Colors.transparent,
-                          Color(0xE6091540), // stronger navy scrim (was 0xCC091540)
+                          Color(
+                            0xE6091540,
+                          ), // stronger navy scrim (was 0xCC091540)
                         ],
                         stops: [0.0, 0.35, 1.0], // starts higher (was 0.55)
                       ),
@@ -133,11 +145,7 @@ class _CategoryBadge extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            CategoryStyle.iconFor(category),
-            size: 16,
-            color: _royalBlue,
-          ),
+          Icon(CategoryStyle.iconFor(category), size: 16, color: _royalBlue),
           const SizedBox(width: 8),
           Text(
             category,

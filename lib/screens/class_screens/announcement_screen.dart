@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:scilense_ar_mobile/services/local_cache_store.dart';
 import 'package:scilense_ar_mobile/services/supabase_service.dart';
 import 'package:scilense_ar_mobile/theme/app_theme.dart';
 
@@ -47,21 +48,35 @@ class _AnnouncementSectionState extends State<AnnouncementSection> {
   }
 
   Future<void> _bootstrap() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    final cacheKey = LocalCacheStore.announcements(widget.classID);
+    final cached = await LocalCacheStore.getList(cacheKey);
+    if (cached != null && mounted) {
+      setState(() {
+        _items = cached;
+        _loading = false;
+        _error = null;
+      });
+    } else if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
     try {
       if (widget.teachUid.isNotEmpty) {
-        final teacher = await SupabaseService.client
-            .from('profiles')
-            .select('display_name, photo_url')
-            .eq('id', widget.teachUid)
-            .maybeSingle();
-        if (teacher != null) {
-          teachName = teacher['display_name'] as String? ?? '';
-          teachPhoto = teacher['photo_url'] as String? ?? '';
-        }
+        try {
+          final teacher = await SupabaseService.client
+              .from('profiles')
+              .select('display_name, photo_url')
+              .eq('id', widget.teachUid)
+              .maybeSingle()
+              .timeout(LocalCacheStore.shortNetworkTimeout);
+          if (teacher != null) {
+            teachName = teacher['display_name'] as String? ?? '';
+            teachPhoto = teacher['photo_url'] as String? ?? '';
+          }
+        } catch (_) {}
       }
 
       await _fetchOnce();
@@ -73,10 +88,13 @@ class _AnnouncementSectionState extends State<AnnouncementSection> {
           .eq('class_id', widget.classID)
           .order('created_at', ascending: false)
           .listen(
-            (rows) {
+            (rows) async {
+              final list =
+                  rows.map((e) => Map<String, dynamic>.from(e)).toList();
+              await LocalCacheStore.putList(cacheKey, list);
               if (!mounted) return;
               setState(() {
-                _items = rows.map((e) => Map<String, dynamic>.from(e)).toList();
+                _items = list;
                 _loading = false;
                 _error = null;
               });
@@ -87,6 +105,10 @@ class _AnnouncementSectionState extends State<AnnouncementSection> {
           );
     } catch (e) {
       if (!mounted) return;
+      if (cached != null) {
+        setState(() => _loading = false);
+        return;
+      }
       setState(() {
         _loading = false;
         _error = e.toString();
@@ -95,19 +117,42 @@ class _AnnouncementSectionState extends State<AnnouncementSection> {
   }
 
   Future<void> _fetchOnce() async {
-    final rows = await SupabaseService.client
-        .from('announcements')
-        .select('id, body, created_at, attachments')
-        .eq('class_id', widget.classID)
-        .order('created_at', ascending: false);
+    final cacheKey = LocalCacheStore.announcements(widget.classID);
+    try {
+      final rows = await SupabaseService.client
+          .from('announcements')
+          .select('id, body, created_at, attachments')
+          .eq('class_id', widget.classID)
+          .order('created_at', ascending: false)
+          .timeout(LocalCacheStore.shortNetworkTimeout);
 
-    if (!mounted) return;
-    setState(() {
-      _items = List<Map<String, dynamic>>.from(
+      final list = List<Map<String, dynamic>>.from(
         (rows as List).map((e) => Map<String, dynamic>.from(e as Map)),
       );
-      _loading = false;
-    });
+      await LocalCacheStore.putList(cacheKey, list);
+
+      if (!mounted) return;
+      setState(() {
+        _items = list;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      final cached = await LocalCacheStore.getList(cacheKey);
+      if (!mounted) return;
+      if (cached != null) {
+        setState(() {
+          _items = cached;
+          _loading = false;
+          _error = null;
+        });
+      } else {
+        setState(() {
+          _loading = false;
+          _error = e.toString();
+        });
+      }
+    }
   }
 
   Future<void> _openFile(String url) async {
